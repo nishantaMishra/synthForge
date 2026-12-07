@@ -27,6 +27,8 @@ Open **http://127.0.0.1:8190**. Press **Ctrl+C** in the terminal to stop. Keep t
 ## Use
 
 - **Images:** upload an image, adjust settings, click **Run image**, then compare and download the result.
-- **Text:** upload a `.txt`, `.md`, or `.text` file (up to 2 MB), click **Run text**, then review and download the result. Detector scores do not establish authorship.
+- **Text:** upload a `.txt`, `.md`, `.text`, or `.docx` file (up to 2 MB), click **Review text**, then click **Download review**. Word review copies include comments anchored to flagged paragraphs, with the original wording in the document body. Plain text and Markdown give you a `.txt` report with excerpts and suggestions. Desklib scores the source text.
+
+Ollama uses GPU acceleration when available for writing review. Set `SYNTH_TEXT_NUM_GPU=0` for CPU-only review. Desklib scoring runs on CPU.
 
 Image outputs are saved in `ComfyUI/output/`; text files are saved in `data/text/`.

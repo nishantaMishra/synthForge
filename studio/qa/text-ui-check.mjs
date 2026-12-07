@@ -13,15 +13,14 @@ const state={media:'image',input:image,output:imageOutput,promptId:'image-job',s
 let model, requestCount=0;
 const report={id:'text-job',status:'complete',message:'Your text is ready.',current:'verify-report',
   nodes:{'text-save':{status:'finished',details:{}},'verify-desklib':{status:'finished',details:{outcome:'not_detected'}}},
-  output:{filename:'source-processed.txt',words:3,characters:17,changed_passages:1},
+  output:{filename:'source-review.docx',format:'word-review',flagged_passages:1},
   verification:{providers:[{id:'desklib',outcome:'not_detected',message:'Fixture estimate'}]}};
 const request=async path=>{
   requestCount++;
   if(path==='/api/text/health')return{ready:true,models:['qwen2.5:7b'],default_model:'qwen2.5:7b',message:'Local text engine ready'};
   if(path==='/api/text/graph')return{nodes:[{id:'text-save',label:'Save text',stage:4,details:{}},{id:'verify-desklib',label:'Check Desklib',stage:5,details:{}},{id:'verify-report',label:'Save report',stage:6,details:{}}],edges:[]};
-  if(path==='/api/text/uploads/text-input')return{id:'text-input',filename:'source.txt',text:'Original wording.',words:2,characters:17};
+  if(path==='/api/text/uploads/text-input')return{id:'text-input',filename:'source.docx',text:'Original wording.',words:2,characters:17};
   if(path==='/api/text/jobs/text-job')return report;
-  if(path==='/api/text/jobs/text-job/preview')return{text:'Modified wording.',diff:[{kind:'removed',text:'Original'},{kind:'added',text:'Modified'},{kind:'same',text:' wording.'}]};
   throw new Error('Unexpected route: '+path);
 };
 const api={state,$,request,persist(){},notice(){},log(){},renderLog(){},renderGraph(){},layoutGraph(){},showTool(){},followNode(){},updateButtons(){},setStatus(){},syncVerificationGraph(){},updateGraphProgress(){},configureInputGraph(){},renderImages(){},
@@ -32,13 +31,13 @@ assert.equal($('imageWorkspace').hidden,true);
 assert.equal($('textWorkspace').hidden,false);
 assert.equal($('textSettings').hidden,false);
 assert.equal($('textModel').value,'qwen2.5:7b');
-state.input={id:'text-input',filename:'source.txt'};state.promptId='text-job';state.output={filename:'source-processed.txt'};
+state.input={id:'text-input',filename:'source.docx'};state.promptId='text-job';state.output={filename:'source-review.docx'};
 await model.health();
 assert.equal($('textInputPreview').value,'Original wording.');
-assert.equal($('textOutputPreview').value,'Modified wording.');
+assert.equal($('textOutputTitle').textContent,'1 passage flagged');
 assert.equal($('downloadText').href,'/api/text/jobs/text-job/output');
-assert.equal($('textDiff').children[0].textContent,'Original');
-assert.equal($('textDiff').children[1].textContent,'Modified');
+assert.equal($('downloadText').download,'source-review.docx');
+assert.match($('textOutputFormat').textContent,/Show Comments/);
 assert.equal(state.verification.providers[0].outcome,'not_detected');
 const count=requestCount;
 await model.health();
@@ -53,4 +52,4 @@ assert.equal(state.input.id,'text-input');
 state.running=true;
 await model.switchTo('image');
 assert.equal(state.media,'text','Workspace switching must be locked during a run');
-console.log('Text workspace, preview/diff/download, restoration, and image-session isolation passed.');
+console.log('Text workspace, review download, restoration, and image-session isolation passed.');

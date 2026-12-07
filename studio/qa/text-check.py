@@ -1,16 +1,31 @@
 """Meaning-preservation and text lifecycle regressions without model downloads."""
 import asyncio
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from aiohttp import web
+from docx import Document
+from docx.oxml.ns import qn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from text_pipeline import TextStudio, UnusableEdit, candidate_check, chunks, decode_file, protected
+
+
+def word_document(body, prolog=''):
+    buffer = BytesIO()
+    xml = (f'{prolog}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+           f'<w:body>{body}</w:body></w:document>')
+    with ZipFile(buffer, 'w', compression=ZIP_DEFLATED) as document:
+        document.writestr('word/document.xml', xml)
+    return buffer.getvalue()
 
 
 class PreservationChecks(unittest.TestCase):
@@ -74,12 +89,22 @@ class LifecycleChecks(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
+        self.model_info = {'name': 'fixture', 'size': 100, 'size_vram': 100}
+        self.requests = []
         class Response:
             status = 200
+            def __init__(self, data): self.data = data
             async def __aenter__(self): return self
             async def __aexit__(self, *args): pass
-            async def json(self): return {'done': True}
-        self.manager = TextStudio(SimpleNamespace(session=SimpleNamespace(post=lambda *args, **kwargs: Response())), self.root)
+            def raise_for_status(self): pass
+            async def json(self): return self.data
+        def post(url, *, json, timeout):
+            self.requests.append((url, json))
+            return Response({'message': {'content': '{"text":"Fixture", "reason":""}'}})
+        def get(url, *, timeout):
+            self.assertTrue(url.endswith('/api/ps'))
+            return Response({'models': [self.model_info]})
+        self.manager = TextStudio(SimpleNamespace(session=SimpleNamespace(post=post, get=get)), self.root)
         self.source = 'Maria has planned to deliver 42 boxes in June 2025.\r\n'
         identifier = str(uuid4())
         directory = self.root / 'data/text/uploads' / identifier
@@ -98,7 +123,7 @@ class LifecycleChecks(unittest.IsolatedAsyncioTestCase):
             if preserved is None:
                 raise UnusableEdit('Fixture partial model response')
             if 'text' in schema['properties']:
-                return {'text': self.source.replace('planned', 'scheduled')}
+                return {'text': content.replace('planned', 'scheduled'), 'reason': 'Use a more specific verb.'}
             return {'preserved': preserved, 'reason': 'Fixture semantic assessment'}
         self.manager.chat = chat
         class Detector:
@@ -108,27 +133,89 @@ class LifecycleChecks(unittest.IsolatedAsyncioTestCase):
         async def spawn(*args, **kwargs): return Detector()
         with patch('text_pipeline.asyncio.create_subprocess_exec', spawn):
             await self.manager.run(self.report)
-        filename = self.root / 'data/text/jobs' / self.report['id'] / 'example-processed.txt'
+        filename = self.root / 'data/text/jobs' / self.report['id'] / self.report['output']['filename']
         return filename.read_bytes()
 
-    async def test_output_preserves_bom_line_endings_and_reports_real_outcome(self):
+    async def test_plain_text_review_keeps_original_and_reports_detector_outcome(self):
         data = await self.run_fixture(True)
-        self.assertEqual(data, b'\xff\xfe' + self.source.replace('planned', 'scheduled').encode('utf-16-le'))
+        self.assertIn(b'Use a more specific verb.', data)
+        self.assertIn(self.source.strip().encode(), data)
+        self.assertIn(self.source.strip().replace('planned', 'scheduled').encode(), data)
+        self.assertEqual(self.manager.input(self.report['input_id'])[1], self.source)
         self.assertEqual(self.report['status'], 'complete')
-        self.assertEqual(self.report['output']['changed_passages'], 1)
+        self.assertEqual(self.report['output']['filename'], 'example-review.txt')
+        self.assertEqual(self.report['output']['flagged_passages'], 1)
         self.assertEqual(self.report['verification']['providers'][0]['outcome'], 'not_detected')
+
+    async def test_review_reports_ollama_placement_and_uses_the_same_setting_for_generation(self):
+        for memory, device in [(100, 'GPU'), (40, 'CPU + GPU'), (0, 'CPU')]:
+            self.model_info['size_vram'] = memory
+            self.assertEqual(await self.manager.model_device('fixture'), device)
+        self.model_info['size_vram'] = 100
+        with patch('text_pipeline.TEXT_GPU_LAYERS', -1):
+            await self.manager.chat('fixture', 'Review', 'Fixture', {}, 32)
+            await self.run_fixture(True)
+        self.assertEqual(self.report['nodes']['text-model']['details']['device'], 'GPU')
+        self.assertEqual([payload['options']['num_gpu'] for _, payload in self.requests], [-1, -1])
+
+    async def upload_word(self, data):
+        field = SimpleNamespace(name='file', filename='Report.DOCX', read_chunk=AsyncMock(side_effect=[data, b'']))
+        request = SimpleNamespace(multipart=AsyncMock(return_value=SimpleNamespace(next=AsyncMock(return_value=field))))
+        return json.loads((await self.manager.upload(request)).text)
+
+    async def test_word_review_anchors_comments_and_preserves_text_and_formatting(self):
+        original = Document()
+        paragraph = original.add_paragraph()
+        paragraph.add_run('Maria has planned to deliver ').bold = True
+        paragraph.add_run('42 boxes in June 2025.')
+        cell = original.add_table(rows=1, cols=1).cell(0, 0)
+        cell.text = 'Résumé\tUpdate\nReady.'
+        original.add_comment(cell.paragraphs[0].runs, 'Existing feedback', author='Prior reviewer')
+        buffer = BytesIO()
+        original.save(buffer)
+        document = buffer.getvalue()
+        upload = await self.upload_word(document)
+        self.source = 'Maria has planned to deliver 42 boxes in June 2025.\n\nRésumé\tUpdate\nReady.'
+        self.assertEqual(upload['filename'], 'Report.DOCX')
+        self.assertEqual(upload['text'], self.source)
+        restored = await self.manager.get_input(SimpleNamespace(match_info={'identifier': upload['id']}))
+        self.assertEqual(json.loads(restored.text), upload)
+        self.assertEqual((self.root / 'data/text/uploads' / upload['id'] / 'Report.DOCX').read_bytes(), document)
+        self.report['input_id'] = upload['id']
+        reviewed = Document(BytesIO(await self.run_fixture(True)))
+        self.assertEqual(self.report['status'], 'complete')
+        self.assertEqual(self.report['output']['filename'], 'Report-review.docx')
+        self.assertEqual(reviewed.paragraphs[0].text, paragraph.text)
+        self.assertTrue(reviewed.paragraphs[0].runs[0].bold)
+        self.assertEqual(reviewed.tables[0].cell(0, 0).text, cell.text)
+        self.assertEqual(reviewed.comments.get(0).text, 'Existing feedback')
+        self.assertIn(paragraph.text.replace('planned', 'scheduled'), reviewed.comments.get(1).text)
+        for tag in ('commentRangeStart', 'commentRangeEnd', 'commentReference'):
+            marker = next(reviewed.paragraphs[0]._p.iter(qn(f'w:{tag}')))
+            self.assertEqual(marker.get(qn('w:id')), '1')
+        preview = await self.manager.preview(SimpleNamespace(match_info={'identifier': self.report['id']}))
+        self.assertEqual(json.loads(preview.text), {'flagged_passages': 1})
+
+    async def test_word_upload_rejects_invalid_and_empty_documents(self):
+        for document, message in [(b'Invalid ZIP', 'valid, unprotected .docx'),
+                                  (word_document('', '<!DOCTYPE w:document>'), 'valid, unprotected .docx'),
+                                  (word_document('<w:p/>'), 'no readable body text')]:
+            with self.subTest(message=message):
+                with self.assertRaises(web.HTTPBadRequest) as caught:
+                    await self.upload_word(document)
+                self.assertIn(message, caught.exception.text)
 
     async def test_semantic_rejection_retains_original(self):
         data = await self.run_fixture(False)
-        self.assertEqual(data, b'\xff\xfe' + self.source.encode('utf-16-le'))
-        self.assertEqual(self.report['output']['changed_passages'], 0)
-        self.assertEqual(len(self.report['nodes']['text-meaning']['details']['retained_passages']), 1)
+        self.assertNotIn(b'scheduled', data)
+        self.assertEqual(self.report['output']['flagged_passages'], 0)
+        self.assertEqual(len(self.report['nodes']['text-meaning']['details']['omitted_suggestions']), 1)
 
     async def test_partial_model_output_cannot_truncate_the_file(self):
         data = await self.run_fixture(None)
-        self.assertEqual(data, b'\xff\xfe' + self.source.encode('utf-16-le'))
+        self.assertIn(b'Passages flagged: 0', data)
         self.assertEqual(self.report['status'], 'complete')
-        self.assertEqual(self.report['output']['changed_passages'], 0)
+        self.assertEqual(self.report['output']['flagged_passages'], 0)
 
     async def test_cancellation_while_queued(self):
         self.manager.reports[self.report['id']] = self.report

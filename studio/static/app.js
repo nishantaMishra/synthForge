@@ -124,7 +124,7 @@ function updateButtons() {
   const text=state.media==='text';
   $('runButton').disabled = !state.ready || (!text && !state.socketReady) || !state.input || state.running;
   $('runButton').textContent = state.running ? (state.cpuMode ? 'Processing locally on CPU…' : 'Processing locally…') : (state.cpuMode ? '▶ Run image on this device · CPU (slow)' : '▶ Run image on this device');
-  if(text)$('runButton').textContent=state.running?'Processing text locally…':'▶ Run text on this device';
+  if(text)$('runButton').textContent=state.running?'Reviewing text locally…':'▶ Review text on this device';
   $('stopButton').hidden = !state.running;
   $('stopButton').textContent = 'Stop run';
   $('replaceButton').disabled = state.running;

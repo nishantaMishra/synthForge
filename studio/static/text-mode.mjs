@@ -1,5 +1,5 @@
 const sessionFields=['input','output','promptId','started','ended','states','log','runSettings','phase','verification'];
-const textStages=['01 Read','02 Model','03 Edit','04 Meaning','05 Save','06 Verify','07 Report'];
+const textStages=['01 Read','02 Model','03 Review','04 Meaning','05 Save','06 Verify','07 Report'];
 const imageStages=['01 Prepare','02 Load models','03 Reconstruct','04 Detect regions','05 Refine','06 Save'];
 
 export function createTextMode(api) {
@@ -8,6 +8,11 @@ export function createTextMode(api) {
   state.sessions ||= {};
   state.textOptions ||= {model:null,edit_limit:.12};
 
+  function renderDevice() {
+    const device=state.running && state.states['text-model']?.device;
+    $('deviceName').textContent=device?`Local text engine · ${device}`:'Local text engine';
+  }
+
   function render() {
     if(state.media!=='text')return;
     $('textInputPreview').value=state.input?.text?.slice(0,50000) || '';
@@ -15,23 +20,16 @@ export function createTextMode(api) {
     $('textInputSize').textContent=state.input ? `${state.input.words} words · ${state.input.characters} characters`:'—';
     $('textUploadHint').hidden=!!state.input;
     $('textInputPreview').hidden=!state.input;
-    $('textOutputPreview').value=state.output?.text?.slice(0,50000) || '';
-    $('textOutputHint').hidden=!!state.output;
-    $('textOutputPreview').hidden=!state.output;
-    $('textOutputName').textContent=state.output?.filename || (state.running?'Processing your text':'Waiting for a run');
-    $('textOutputSize').textContent=state.output ? `${state.output.words} words · ${state.output.characters} characters`:'—';
+    const count=state.output?.flagged_passages;
+    $('textOutputTitle').textContent=count===undefined?'Download your feedback':count===0?'No passages flagged':`${count} ${count===1?'passage':'passages'} flagged`;
+    const word=state.output?.format==='word-review' || (!state.output && /\.docx$/i.test(state.input?.filename || ''));
+    $('textOutputFormat').textContent=word?'Open the .docx and view Review → Show Comments.':
+      state.output?.format_note?'Download the plain-text report for this Word file.':'The report includes flagged excerpts and suggestions.';
+    $('textOutputName').textContent=state.output?.filename || (state.running?'Reviewing your text':'Waiting for a review');
+    $('textOutputSize').textContent=state.output?.format==='word-review'?'Word document':state.output?.format==='text-review'?'Text report':'—';
     $('downloadText').hidden=!state.output;
     if(state.output){$('downloadText').href=`/api/text/jobs/${state.promptId}/output`;$('downloadText').download=state.output.filename;}
-    $('textDiff').replaceChildren();
-    for(const span of state.output?.diff || []) {
-      const element=document.createElement(span.kind==='removed'?'del':span.kind==='added'?'ins':'span');
-      element.textContent=span.text;$('textDiff').append(element);
-    }
-    $('textCompareHint').hidden=!!state.output;
-    $('textDiff').hidden=!state.output;
-    const truncated=(state.input?.text?.length || state.input?.characters || 0)>50000 || (state.output?.text?.length || 0)>50000 || state.output?.preview_truncated;
-    $('textPreviewNote').hidden=!truncated;
-    $('textCompareSummary').textContent=state.output ? `${state.output.changed_passages} passage(s) changed · additions in green, removals struck through`:'Changes appear here';
+    $('textPreviewNote').hidden=(state.input?.text?.length || state.input?.characters || 0)<=50000;
   }
 
   function applyWorkspace() {
@@ -43,12 +41,12 @@ export function createTextMode(api) {
     $('graphTitle').textContent='Processing status';
     $('graphEmptyTitle').textContent='No active run';
     $('graphEmptyDescription').textContent='Choose a file and start processing.';
-    $('workspaceTitle').textContent=text?'Text editing':'Image reconstruction';
+    $('workspaceTitle').textContent=text?'Writing review':'Image reconstruction';
     $('workspaceDescription').textContent='';
     $('workspaceDescription').hidden=true;
-    $('locationDescription').textContent=text?'The Run text button uses your local CPU and Ollama model.':'The Run image button uses your local engine.';
-    $('workflowName').textContent=text?'Text reconstruction':'Image reconstruction';
-    $('workflowDescription').textContent=text?'Light wording edits → meaning checks → text file → Desklib':'Reconstruction → final image';
+    $('locationDescription').textContent=text?'Ollama uses available local hardware for the review.':'The Run image button uses your local engine.';
+    $('workflowName').textContent=text?'Writing review':'Image reconstruction';
+    $('workflowDescription').textContent=text?'Flag passages → check suggestions → save feedback':'Reconstruction → final image';
     $('engineBanner').hidden=true;
     $('footerProcessing').textContent=text?'Text processing and Desklib scoring run locally':'Image processing runs on this device';
     for(const media of ['image','text']) {
@@ -67,7 +65,7 @@ export function createTextMode(api) {
     if(state.media!=='text')return;
     state.ready=info.ready;state.cpuMode=false;
     $('connectionText').textContent=info.message;$('connectionDot').classList.toggle('ready',info.ready);
-    $('deviceName').textContent='Local text engine · CPU';
+    renderDevice();
     const select=$('textModel'), selected=state.textOptions.model || info.default_model;
     if([...select.options].map(option=>option.value).join('|')!==(info.models || []).join('|')) {
       select.replaceChildren();
@@ -106,7 +104,7 @@ export function createTextMode(api) {
 
   async function upload(file) {
     if(!file || state.running)return;
-    if(!/\.(txt|md|text)$/i.test(file.name))return notice('Choose a .txt, .md, or .text file.');
+    if(!/\.(txt|md|text|docx)$/i.test(file.name))return notice('Choose a .txt, .md, .text, or .docx file.');
     if(file.size>2*1024**2)return notice('Choose a text file no larger than 2 MB.');
     notice();setStatus('Reading text file',file.name);
     try {
@@ -129,7 +127,7 @@ export function createTextMode(api) {
     state.output=null;state.promptId=null;state.states={};state.log=[];state.verification=null;state.phase='text';
     render();renderGraph();updateButtons();notice();setStatus('Queued','Waiting for the local text engine');persist();
     $('nodeActions').hidden=true;$('toolDetails').hidden=true;
-    $('toolTitle').textContent='Waiting for the text engine';$('toolDescription').textContent='Preparing a conservative edit of your text file.';
+    $('toolTitle').textContent='Waiting for the text engine';$('toolDescription').textContent='Preparing a review of your text file.';
     try {
       const report=await request('/api/text/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input_id:state.input.id,model,edit_limit})});
       state.promptId=report.id;persist();if(cancelPending)await stop();else await poll();
@@ -145,7 +143,7 @@ export function createTextMode(api) {
       if(state.media!=='text' || state.promptId!==identifier)return;
       for(const [id,node]of Object.entries(report.nodes)) {
         if(state.states[id]?.status!==node.status && node.status!=='running')log(`${state.graph?.nodes.find(n=>n.id===id)?.label || id} · ${node.status==='finished'?'done':node.status}`,'Select the node for details.');
-        state.states[id]={status:node.status,message:node.message,value:node.details?.value,max:node.details?.max,outcome:node.details?.outcome};
+        state.states[id]={status:node.status,message:node.message,value:node.details?.value,max:node.details?.max,outcome:node.details?.outcome,device:node.details?.device};
         const description=state.graph?.nodes.find(n=>n.id===id);
         if(description)description.details={...description.details,...node.details};
       }
@@ -160,13 +158,13 @@ export function createTextMode(api) {
       }
       if(report.output && loadingOutput!==identifier) {
         loadingOutput=identifier;
-        const preview=await request(`/api/text/jobs/${identifier}/preview`);
-        if(state.media==='text' && state.promptId===identifier){state.output={...report.output,...preview};render();}
+        state.output=report.output;render();
       }
       if(state.media!=='text' || state.promptId!==identifier)return;
       if(state.running && ['complete','error','cancelled'].includes(report.status)) {
         finish(report.status==='complete'?'Text complete':report.status==='cancelled'?'Run stopped':'Text processing failed',report.message,report.status==='error');
       }
+      renderDevice();
       persist();
     } catch(error){if(state.promptId===identifier){loadingOutput=null;notice(error.message);}}
     finally{polling=false;}
