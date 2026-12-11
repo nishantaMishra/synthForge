@@ -3,6 +3,7 @@ import asyncio
 from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -17,6 +18,8 @@ from docx.oxml.ns import qn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from text_pipeline import TextStudio, UnusableEdit, candidate_check, chunks, decode_file, protected
+
+PDF_RUNTIME = Path(__file__).resolve().parents[2] / 'runtime/pdf'
 
 
 def word_document(body, prolog=''):
@@ -204,6 +207,132 @@ class LifecycleChecks(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(web.HTTPBadRequest) as caught:
                     await self.upload_word(document)
                 self.assertIn(message, caught.exception.text)
+
+    def pdf_python(self):
+        runtime = self.root / 'runtime'
+        runtime.mkdir()
+        (runtime / 'pdf').symlink_to(PDF_RUNTIME, target_is_directory=True)
+        return runtime / 'pdf/bin/python'
+
+    @unittest.skipUnless((PDF_RUNTIME / 'bin/python').is_file(), 'PDF runtime is not installed')
+    async def test_pdf_revisions_round_trip_and_keep_the_lower_score(self):
+        pdf_python = self.pdf_python()
+        source_file = self.root / 'fixture.pdf'
+        subprocess.run([pdf_python, '-c', """
+import pymupdf as pdf
+import sys
+with pdf.open() as document:
+    page = document.new_page(width=500, height=400)
+    page.draw_rect(pdf.Rect(30, 30, 450, 110), fill=(.9, .9, 1))
+    page.insert_text((42, 62), 'Maria has planned to deliver 42 boxes in June 2025.')
+    page.insert_text((42, 77), 'The receiving team will confirm the schedule on Friday.')
+    page.insert_text((42, 125), 'Project schedule')
+    page.insert_link({'kind': pdf.LINK_URI, 'from': pdf.Rect(40, 112, 145, 128), 'uri': 'https://example.com'})
+    document.new_page().insert_text((42, 55), 'Appendix')
+    document.save(sys.argv[1])
+""", source_file], check=True)
+        original = source_file.read_bytes()
+        field = SimpleNamespace(name='file', filename='Report.PDF', read_chunk=AsyncMock(side_effect=[original, b'']))
+        request = SimpleNamespace(multipart=AsyncMock(return_value=SimpleNamespace(next=AsyncMock(return_value=field))))
+        upload = json.loads((await self.manager.upload(request)).text)
+        self.assertEqual(upload['pages'], 2)
+        self.assertEqual(self.manager.input(upload['id'])[1], upload['text'])
+
+        async def chat(model, instruction, content, schema, tokens):
+            if 'lines' in schema['properties']:
+                lines = json.loads(content)
+                return {'lines': [line.replace('has planned', 'plans') for line in lines], 'reason': 'Use a simpler verb.'}
+            return {'preserved': True, 'reason': 'Fixture semantic assessment'}
+
+        self.manager.chat = chat
+        for revision_score in (.25, .85):
+            with self.subTest(revision_score=revision_score):
+                self.manager.score = AsyncMock(side_effect=[{'id': 'desklib', 'outcome': 'detected', 'probability': .65},
+                    {'id': 'desklib', 'outcome': 'not_detected' if revision_score < .5 else 'detected', 'probability': revision_score}])
+                report = {**self.report, 'id': str(uuid4()), 'input_id': upload['id'], 'nodes': {}, 'edit_limit': .2}
+                self.manager.save(report)
+                await self.manager.run(report)
+                self.assertEqual(report['status'], 'complete', report.get('message'))
+                self.assertIn('Maria plans', self.manager.score.await_args_list[1].args[0])
+                response = await self.manager.download(SimpleNamespace(match_info={'identifier': report['id']}))
+                self.assertEqual(response.headers['Content-Type'], 'application/pdf')
+                self.assertIn('attachment', response.headers['Content-Disposition'])
+                output = report['output']
+                path = self.root / 'data/text/jobs' / report['id'] / output['filename']
+                if revision_score > .65:
+                    self.assertEqual(output['revised_passages'], 0)
+                    self.assertEqual(output['probability'], .65)
+                    self.assertEqual(path.read_bytes(), original)
+                    continue
+                self.assertEqual(output['revised_passages'], 1)
+                self.assertEqual(output['probability'], .25)
+                subprocess.run([pdf_python, '-c', """
+import pymupdf as pdf
+import sys
+with pdf.open(sys.argv[1]) as result, pdf.open(sys.argv[2]) as original:
+    assert len(result) == len(original) == 2
+    assert result[0].rect == original[0].rect
+    assert result[0].get_drawings() == original[0].get_drawings()
+    assert result[0].get_links()[0]['uri'] == 'https://example.com'
+    assert result[1].get_pixmap().samples == original[1].get_pixmap().samples
+    assert 'Maria plans' in result[0].get_text()
+    assert 'has planned' not in result[0].get_text()
+""", path, source_file], check=True)
+        self.assertEqual((self.root / 'data/text/uploads' / upload['id'] / 'Report.PDF').read_bytes(), original)
+
+    @unittest.skipUnless((PDF_RUNTIME / 'bin/python').is_file(), 'PDF runtime is not installed')
+    async def test_pdf_export_removes_credentials_without_wording_changes(self):
+        pdf_python = self.pdf_python()
+        source = self.root / 'fixture.pdf'
+        subprocess.run([pdf_python, '-c', """
+import pymupdf as pdf
+import sys
+with pdf.open() as document:
+    page = document.new_page()
+    page.insert_text((45, 60), 'Original wording.')
+    credentials, attachment = document.get_new_xref(), document.get_new_xref()
+    for xref, relationship, name, data in (
+        (credentials, 'C2PA_Manifest', 'Manifest', b'credential test payload'),
+        (attachment, 'Data', 'Notes', b'notes test payload'),
+    ):
+        stream = document.get_new_xref()
+        document.update_object(stream, '<< /Type /EmbeddedFile >>')
+        document.update_stream(stream, data)
+        document.update_object(xref, f'<< /Type /Filespec /F ({name}) /AFRelationship /{relationship} /EF << /F {stream} 0 R >> >>')
+    first, second = document.get_new_xref(), document.get_new_xref()
+    document.update_object(first, f'<< /Names [(Manifest) {credentials} 0 R] /Limits [(Manifest) (Manifest)] >>')
+    document.update_object(second, f'<< /Names [(Notes) {attachment} 0 R] /Limits [(Notes) (Notes)] >>')
+    root = document.pdf_catalog()
+    document.xref_set_key(root, 'Names', f'<< /EmbeddedFiles << /Kids [{first} 0 R {second} 0 R] >> >>')
+    document.xref_set_key(root, 'AF', f'[{credentials} 0 R {attachment} 0 R]')
+    document.xref_set_key(page.xref, 'AF', f'{credentials} 0 R')
+    document.save(sys.argv[1])
+""", source], check=True)
+        report = {**self.report, 'edit_limit': 0}
+        directory = self.root / 'data/text/jobs' / report['id']
+        self.manager.score = AsyncMock(return_value={'id': 'desklib', 'probability': .2})
+        output, _ = await self.manager.save_pdf(report, source, 'Original wording.', {},
+                                               directory / 'temporary.pdf', directory / 'fixture-revised.pdf')
+        self.assertTrue(output['credentials_removed'])
+        self.assertEqual(output['revised_passages'], 0)
+        self.assertEqual(output['filename'], 'fixture-cleaned.pdf')
+        self.manager.score.assert_awaited_once()
+        path = directory / output['filename']
+        self.assertNotIn(b'credential test payload', path.read_bytes())
+        self.assertIn(b'notes test payload', path.read_bytes())
+        subprocess.run([pdf_python, '-c', """
+import pymupdf as pdf
+import sys
+with pdf.open(sys.argv[1]) as cleaned:
+    m = pdf.mupdf
+    native = m.pdf_document_from_fz_document(cleaned.this)
+    tree = m.pdf_load_name_tree(native, m.pdf_new_name('EmbeddedFiles'))
+    assert m.pdf_dict_len(tree) == 1
+    assert m.pdf_to_name(m.pdf_dict_get_key(tree, 0)) == 'Notes'
+    assert cleaned.xref_get_key(cleaned.pdf_catalog(), 'AF')[1].count(' R') == 1
+    assert cleaned.xref_get_key(cleaned[0].xref, 'AF') == ('null', 'null')
+    assert cleaned[0].get_text().strip() == 'Original wording.'
+""", path], check=True)
 
     async def test_semantic_rejection_retains_original(self):
         data = await self.run_fixture(False)

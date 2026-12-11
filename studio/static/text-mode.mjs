@@ -1,6 +1,7 @@
 const sessionFields=['input','output','promptId','started','ended','states','log','runSettings','phase','verification'];
 const textStages=['01 Read','02 Model','03 Review','04 Meaning','05 Save','06 Verify','07 Report'];
 const imageStages=['01 Prepare','02 Load models','03 Reconstruct','04 Detect regions','05 Refine','06 Save'];
+export const isPdf = filename => /\.pdf$/i.test(filename || '');
 
 export function createTextMode(api) {
   const {state,$,request,persist,notice,log,renderLog,renderGraph,layoutGraph,showTool,followNode,updateButtons,setStatus,finish,syncVerificationGraph,updateGraphProgress,configureInputGraph}=api;
@@ -20,6 +21,14 @@ export function createTextMode(api) {
     $('textInputSize').textContent=state.input ? `${state.input.words} words · ${state.input.characters} characters`:'—';
     $('textUploadHint').hidden=!!state.input;
     $('textInputPreview').hidden=!state.input;
+    const pdf=isPdf(state.input?.filename);
+    $('workspaceTitle').textContent=pdf?'PDF revision':'Writing review';
+    $('workflowName').textContent=pdf?'PDF revision':'Writing review';
+    $('workflowDescription').textContent=pdf?'Revise wording → check meaning and layout → score PDF':'Flag passages → check suggestions → save feedback';
+    $('textResultLabel').textContent=pdf?'PDF result':'Review file';
+    $('downloadText').textContent=pdf?'↓ Download PDF':'↓ Download review';
+    const score=$('textDetectorScore');
+    score.hidden=true;
     const count=state.output?.flagged_passages;
     $('textOutputTitle').textContent=count===undefined?'Download your feedback':count===0?'No passages flagged':`${count} ${count===1?'passage':'passages'} flagged`;
     const word=state.output?.format==='word-review' || (!state.output && /\.docx$/i.test(state.input?.filename || ''));
@@ -27,6 +36,19 @@ export function createTextMode(api) {
       state.output?.format_note?'Download the plain-text report for this Word file.':'The report includes flagged excerpts and suggestions.';
     $('textOutputName').textContent=state.output?.filename || (state.running?'Reviewing your text':'Waiting for a review');
     $('textOutputSize').textContent=state.output?.format==='word-review'?'Word document':state.output?.format==='text-review'?'Text report':'—';
+    if(pdf) {
+      const revised=state.output?.revised_passages;
+      $('textOutputTitle').textContent=revised===undefined?'Revise the PDF':
+        revised===0?(state.output.credentials_removed?'Content Credentials removed':'Original PDF retained'):`${revised} ${revised===1?'passage':'passages'} revised`;
+      $('textOutputFormat').textContent=state.output?.format_note || 'Revisions must fit the original lines and pass the meaning check.';
+      $('textOutputName').textContent=state.output?.filename || (state.running?'Revising your PDF':'Waiting for a run');
+      $('textOutputSize').textContent=state.output?'PDF document':'—';
+      if(state.output) {
+        const percent=value=>typeof value==='number'?`${(100*value).toFixed(1)}%`:'unavailable';
+        score.textContent=`Desklib AI estimate · original ${percent(state.output.source_probability)} · download ${percent(state.output.probability)} · 50% cutoff`;
+        score.hidden=false;
+      }
+    }
     $('downloadText').hidden=!state.output;
     if(state.output){$('downloadText').href=`/api/text/jobs/${state.promptId}/output`;$('downloadText').download=state.output.filename;}
     $('textPreviewNote').hidden=(state.input?.text?.length || state.input?.characters || 0)<=50000;
@@ -104,8 +126,9 @@ export function createTextMode(api) {
 
   async function upload(file) {
     if(!file || state.running)return;
-    if(!/\.(txt|md|text|docx)$/i.test(file.name))return notice('Choose a .txt, .md, .text, or .docx file.');
-    if(file.size>2*1024**2)return notice('Choose a text file no larger than 2 MB.');
+    if(!/\.(txt|md|text|docx|pdf)$/i.test(file.name))return notice('Choose a .txt, .md, .text, .docx, or .pdf file.');
+    const maximum=isPdf(file.name)?25:2;
+    if(file.size>maximum*1024**2)return notice(`Choose a file no larger than ${maximum} MB.`);
     notice();setStatus('Reading text file',file.name);
     try {
       const body=new FormData();body.append('file',file);
@@ -127,7 +150,7 @@ export function createTextMode(api) {
     state.output=null;state.promptId=null;state.states={};state.log=[];state.verification=null;state.phase='text';
     render();renderGraph();updateButtons();notice();setStatus('Queued','Waiting for the local text engine');persist();
     $('nodeActions').hidden=true;$('toolDetails').hidden=true;
-    $('toolTitle').textContent='Waiting for the text engine';$('toolDescription').textContent='Preparing a review of your text file.';
+    $('toolTitle').textContent='Waiting for the text engine';$('toolDescription').textContent=isPdf(state.input.filename)?'Preparing to revise the PDF.':'Preparing a review of your text file.';
     try {
       const report=await request('/api/text/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input_id:state.input.id,model,edit_limit})});
       state.promptId=report.id;persist();if(cancelPending)await stop();else await poll();

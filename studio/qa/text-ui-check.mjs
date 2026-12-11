@@ -21,6 +21,9 @@ const request=async path=>{
   if(path==='/api/text/graph')return{nodes:[{id:'text-save',label:'Save text',stage:4,details:{}},{id:'verify-desklib',label:'Check Desklib',stage:5,details:{}},{id:'verify-report',label:'Save report',stage:6,details:{}}],edges:[]};
   if(path==='/api/text/uploads/text-input')return{id:'text-input',filename:'source.docx',text:'Original wording.',words:2,characters:17};
   if(path==='/api/text/jobs/text-job')return report;
+  if(path==='/api/text/upload')return{id:'pdf-input',filename:'Source.PDF',text:'Original wording.',words:2,characters:17,pages:1};
+  if(path==='/api/text/jobs/pdf-job')return{...report,id:'pdf-job',
+    output:{filename:'Source-revised.pdf',format:'pdf-revision',revised_passages:2,source_probability:.65,probability:.25}};
   throw new Error('Unexpected route: '+path);
 };
 const api={state,$,request,persist(){},notice(){},log(){},renderLog(){},renderGraph(){},layoutGraph(){},showTool(){},followNode(){},updateButtons(){},setStatus(){},syncVerificationGraph(){},updateGraphProgress(){},configureInputGraph(){},renderImages(){},
@@ -52,4 +55,18 @@ assert.equal(state.input.id,'text-input');
 state.running=true;
 await model.switchTo('image');
 assert.equal(state.media,'text','Workspace switching must be locked during a run');
-console.log('Text workspace, review download, restoration, and image-session isolation passed.');
+state.running=false;
+await $('textFileInput').onchange({target:{files:[new File(['%PDF-'], 'Source.PDF', {type:'application/pdf'})]}});
+assert.equal($('textResultLabel').textContent,'PDF result');
+assert.equal($('textInputPreview').value,'Original wording.');
+state.promptId='pdf-job';
+await model.poll();
+assert.equal($('downloadText').download,'Source-revised.pdf');
+assert.equal($('downloadText').href,'/api/text/jobs/pdf-job/output');
+assert.equal($('textOutputTitle').textContent,'2 passages revised');
+assert.match($('textDetectorScore').textContent,/original 65\.0% · download 25\.0%/);
+state.output={...state.output,filename:'Source-cleaned.pdf',revised_passages:0,credentials_removed:true};
+model.render();
+assert.equal($('textOutputTitle').textContent,'Content Credentials removed');
+assert.equal($('downloadText').download,'Source-cleaned.pdf');
+console.log('Text workspace, Word and PDF downloads, restoration, and image-session isolation passed.');

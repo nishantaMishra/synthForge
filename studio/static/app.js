@@ -1,4 +1,4 @@
-import {createTextMode} from './text-mode.mjs?v=local-only-1';
+import {createTextMode,isPdf} from './text-mode.mjs?v=pdf-1';
 const $ = id => document.getElementById(id);
 const svgNS = 'http://www.w3.org/2000/svg';
 // Carry existing browser sessions and settings into the renamed app.
@@ -124,7 +124,11 @@ function updateButtons() {
   const text=state.media==='text';
   $('runButton').disabled = !state.ready || (!text && !state.socketReady) || !state.input || state.running;
   $('runButton').textContent = state.running ? (state.cpuMode ? 'Processing locally on CPU…' : 'Processing locally…') : (state.cpuMode ? '▶ Run image on this device · CPU (slow)' : '▶ Run image on this device');
-  if(text)$('runButton').textContent=state.running?'Reviewing text locally…':'▶ Review text on this device';
+  if(text) {
+    const pdf=isPdf(state.input?.filename);
+    $('runButton').textContent=pdf?(state.running?'Revising PDF locally…':'▶ Revise PDF on this device'):
+      (state.running?'Reviewing text locally…':'▶ Review text on this device');
+  }
   $('stopButton').hidden = !state.running;
   $('stopButton').textContent = 'Stop run';
   $('replaceButton').disabled = state.running;

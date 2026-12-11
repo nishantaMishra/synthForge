@@ -8,18 +8,27 @@ for argument in "$@"; do
   case "$argument" in
     --cpu) mode=cpu ;;
     --gpu) mode=gpu ;;
+    --pdf-only)
+      python="$forge_dir/ComfyUI/.venv/bin/python"
+      if [[ ! -x "$python" ]]; then
+        echo 'Run bash install.sh to set up Synth Forge first.' >&2
+        exit 1
+      fi
+      export LD_LIBRARY_PATH="$forge_dir/runtime/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+      exec "$python" "$forge_dir/studio/installer.py" --pdf-only ;;
     --no-launch) launch=0 ;;
     --dry-run)
       printf '%s\n' 'Setup plan (no changes or downloads):' \
         '1. Check Linux and install missing system packages (sudo if needed).' \
         '2. Download a private Python 3.11 environment using uv.' \
-        '3. Install pinned ComfyUI and custom nodes, then Python dependencies.' \
+        '3. Install pinned ComfyUI, custom nodes, and the PDF runtime.' \
         '4. Download and verify image and Desklib models (about 30 GiB).' \
         '5. Install local Ollama and download qwen2.5:7b.' \
         '6. Check the image workflow, save setup, and start Synth Forge.'
       exit 0 ;;
     --help|-h)
       printf '%s\n' 'Usage: bash install.sh [--cpu | --gpu] [--no-launch] [--dry-run]' \
+        'Use --pdf-only to add PDF support to an existing installation.' \
         'Supports Debian/Ubuntu x86-64 Linux. Default: detect NVIDIA, otherwise CPU.' \
         'Allow at least 60 GB free disk space. Downloads can take a long time.'
       exit 0 ;;

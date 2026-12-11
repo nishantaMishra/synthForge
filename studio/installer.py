@@ -28,6 +28,17 @@ def run(arguments, **kwargs):
     subprocess.run([str(item) for item in arguments], check=True, **kwargs)
 
 
+def install_pdf():
+    directory = ROOT / 'runtime/pdf'
+    python = directory / 'bin/python'
+    say('Setting up the isolated PDF runtime.')
+    if not python.exists():
+        run([sys.executable, '-m', 'venv', directory])
+    run([python, '-m', 'pip', 'install', '--disable-pip-version-check', '--only-binary=:all:',
+         'PyMuPDF==2.2', 'fonttools==4.67.0'])
+    run([python, '-c', 'import fontTools, pymupdf'])
+
+
 def valid_file(path, asset):
     if not path.is_file() or path.stat().st_size != asset['size']:
         return False
@@ -205,6 +216,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--mode', choices=['auto', 'cpu', 'gpu'], default='auto')
     parser.add_argument('--desklib-only', action='store_true')
+    parser.add_argument('--pdf-only', action='store_true')
     args = parser.parse_args()
     manifest = json.loads(MANIFEST.read_text())
     (ROOT / 'logs').mkdir(exist_ok=True)
@@ -213,6 +225,9 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError('Another installer is already running in this folder.')
+        if args.pdf_only:
+            install_pdf()
+            return
         if args.desklib_only:
             for asset in manifest['files']:
                 if asset['path'].startswith('studio/models/desklib/'):
@@ -253,6 +268,7 @@ def main():
                    '--requirement', ROOT / 'studio/install-requirements.txt']
         run(command, env=dict(os.environ, SAM2_BUILD_CUDA='0', PIP_CONSTRAINT=str(constraints)))
         run([python, '-m', 'pip', 'check'])
+        install_pdf()
         if mode == 'gpu':
             usable = subprocess.run([str(python), '-c',
                 'import torch; assert torch.cuda.is_available(); torch.zeros(1, device="cuda")']).returncode == 0

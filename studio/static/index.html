@@ -28,7 +28,7 @@
     </section>
     <section id="textSettings" class="settings-panel text-settings" hidden>
       <label>Local text model<select id="textModel" aria-label="Local text model"></select></label>
-      <label>Maximum suggested wording change (%)<input id="textEditLimit" type="number" min="0" max="100" step="1" value="12"></label>
+      <label>Maximum wording change (%)<input id="textEditLimit" type="number" min="0" max="100" step="1" value="12"></label>
       <p>Suggestions are checked for facts, formatting, and meaning. Desklib scores the original text.</p>
     </section>
     <div id="notice" class="notice" role="alert" hidden></div>
@@ -48,11 +48,11 @@
     </section>
     <section id="textWorkspace" class="text-grid" hidden>
       <article class="image-card text-card"><div class="card-head"><h2><span class="number">01</span> Input text</h2><button id="chooseText" class="text-button">Choose text file</button></div>
-        <div id="textDropZone" class="text-area"><input id="textFileInput" type="file" accept="text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.txt,.md,.text,.docx" hidden><textarea id="textInputPreview" aria-label="Input text preview" readonly hidden></textarea><span id="textUploadHint" class="empty"><strong>Choose or drop a text file</strong><span>TXT, Markdown, Word (.docx) · up to 2 MB</span></span></div>
+        <div id="textDropZone" class="text-area"><input id="textFileInput" type="file" accept="text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,.txt,.md,.text,.docx,.pdf" hidden><textarea id="textInputPreview" aria-label="Input text preview" readonly hidden></textarea><span id="textUploadHint" class="empty"><strong>Choose or drop a document</strong><span>TXT, Markdown, Word · 2 MB<br>PDF with selectable text · 25 MB</span></span></div>
         <div class="card-foot"><span id="textInputName">No text file selected</span><span id="textInputSize">—</span></div>
       </article>
-      <article class="image-card text-card"><div class="card-head"><h2><span class="number">02</span> Review file</h2><a id="downloadText" class="text-button" download hidden>↓ Download review</a></div>
-        <div class="text-area"><span class="empty"><strong id="textOutputTitle">Download your feedback</strong><span id="textOutputFormat">Your review file will appear here.</span></span></div>
+      <article class="image-card text-card"><div class="card-head"><h2><span class="number">02</span> <span id="textResultLabel">Review file</span></h2><a id="downloadText" class="text-button" download hidden>↓ Download review</a></div>
+        <div class="text-area"><span class="empty"><strong id="textOutputTitle">Download your feedback</strong><span id="textOutputFormat">Your review file will appear here.</span><span id="textDetectorScore" hidden></span></span></div>
         <div class="card-foot"><span id="textOutputName">Waiting for a run</span><span id="textOutputSize">—</span></div>
       </article>
     </section>
